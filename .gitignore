@@ -1,0 +1,5 @@
+.env
+PLAN.md
+notes_perso/
+__pycache__/
+*.tgz

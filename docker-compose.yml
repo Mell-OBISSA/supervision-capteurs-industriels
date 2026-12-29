@@ -1,0 +1,150 @@
+# Lancement de toute la chaîne : docker compose up -d --build
+#
+# Trois réseaux séparés, comme les zones d'un site industriel :
+#   reseau_terrain     : l'automate et la passerelle (Modbus, sans sécurité)
+#   reseau_supervision : le broker MQTT et les programmes qui lui parlent
+#   reseau_donnees     : la base PostgreSQL, le collecteur et Grafana
+# Un programme ne voit que les réseaux dont il a besoin.
+
+name: supervision-capteurs
+
+services:
+
+  certificats:
+    image: alpine/openssl:3.5.4
+    entrypoint: ["sh", "/scripts/generer_certificats.sh"]
+    volumes:
+      - ./certificats/generer_certificats.sh:/scripts/generer_certificats.sh:ro
+      - certificats:/certs
+    network_mode: none
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0.22
+    command: ["sh", "/mosquitto/config/demarrage.sh"]
+    depends_on:
+      certificats:
+        condition: service_completed_successfully
+    environment:
+      MDP_MQTT_SIMULATEUR: ${MDP_MQTT_SIMULATEUR}
+      MDP_MQTT_PASSERELLE: ${MDP_MQTT_PASSERELLE}
+      MDP_MQTT_COLLECTEUR: ${MDP_MQTT_COLLECTEUR}
+      MDP_MQTT_SUPERVISEUR: ${MDP_MQTT_SUPERVISEUR}
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/acl:/mosquitto/config/acl:ro
+      - ./mosquitto/demarrage.sh:/mosquitto/config/demarrage.sh:ro
+      - certificats:/certs:ro
+      - mosquitto_donnees:/mosquitto/data
+    ports:
+      - "127.0.0.1:8883:8883"   # accessible seulement depuis mon PC
+    networks: [reseau_supervision]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16.11-alpine
+    environment:
+      POSTGRES_DB: supervision
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: ${MDP_PG_ADMIN}
+      MDP_PG_COLLECTEUR: ${MDP_PG_COLLECTEUR}
+      MDP_PG_GRAFANA: ${MDP_PG_GRAFANA}
+    volumes:
+      - ./base/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./base/02_comptes.sh:/docker-entrypoint-initdb.d/02_comptes.sh:ro
+      - postgres_donnees:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d supervision"]
+      interval: 5s
+      retries: 10
+    networks: [reseau_donnees]   # aucun port ouvert : seuls le collecteur et Grafana la joignent
+    restart: unless-stopped
+
+  simulateur:
+    build: ./app
+    command: ["simulateur.py"]
+    depends_on: [mosquitto]
+    environment:
+      MQTT_UTILISATEUR: simulateur
+      MQTT_MOT_DE_PASSE: ${MDP_MQTT_SIMULATEUR}
+      POMPES: pompe-01,pompe-02
+      PERIODE_SECONDES: "2"
+      PROBA_ANOMALIE: "0.01"
+    volumes:
+      - certificats:/certs:ro
+    networks: [reseau_supervision]
+    restart: unless-stopped
+
+  collecteur:
+    build: ./app
+    command: ["collecteur.py"]
+    depends_on:
+      mosquitto:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      MQTT_UTILISATEUR: collecteur
+      MQTT_MOT_DE_PASSE: ${MDP_MQTT_COLLECTEUR}
+      PG_BASE: supervision
+      PG_UTILISATEUR: collecteur
+      PG_MOT_DE_PASSE: ${MDP_PG_COLLECTEUR}
+    volumes:
+      - certificats:/certs:ro
+    networks: [reseau_supervision, reseau_donnees]
+    restart: unless-stopped
+
+  automate:
+    build: ./app
+    command: ["automate_modbus.py"]
+    networks: [reseau_terrain]
+    restart: unless-stopped
+
+  passerelle:
+    build: ./app
+    command: ["passerelle_modbus.py"]
+    depends_on: [mosquitto, automate]
+    environment:
+      MQTT_UTILISATEUR: passerelle
+      MQTT_MOT_DE_PASSE: ${MDP_MQTT_PASSERELLE}
+      AUTOMATE_HOTE: automate
+      NOM_AUTOMATE: refroidissement-01
+    volumes:
+      - certificats:/certs:ro
+    networks: [reseau_terrain, reseau_supervision]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:11.6.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${MDP_GRAFANA_ADMIN}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_DEFAULT_LANGUAGE: fr-FR
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/tableaux/supervision.json
+      MDP_PG_GRAFANA: ${MDP_PG_GRAFANA}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/tableaux:/var/lib/grafana/tableaux:ro
+      - grafana_donnees:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks: [reseau_donnees]
+    restart: unless-stopped
+
+networks:
+  reseau_terrain:
+    internal: true        # aucun accès vers l'extérieur
+  reseau_supervision:
+  reseau_donnees:
+
+volumes:
+  certificats:
+  mosquitto_donnees:
+  postgres_donnees:
+  grafana_donnees:

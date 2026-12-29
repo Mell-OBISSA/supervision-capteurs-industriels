@@ -1,0 +1,20 @@
+# Droits par compte (principe du moindre privilège)
+
+# Le simulateur ne fait qu'écrire les mesures de ses pompes
+user simulateur
+topic write usine/pompe-01/#
+topic write usine/pompe-02/#
+
+# La passerelle n'écrit que les mesures de l'automate
+user passerelle
+topic write usine/refroidissement-01/#
+
+# Le collecteur lit toutes les mesures et publie les alertes
+user collecteur
+topic read usine/#
+topic write alertes/#
+
+# Compte en lecture seule pour regarder ce qui passe (MQTT Explorer par exemple)
+user superviseur
+topic read usine/#
+topic read alertes/#

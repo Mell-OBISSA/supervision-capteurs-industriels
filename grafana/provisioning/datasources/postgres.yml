@@ -1,0 +1,17 @@
+# Source de données créée automatiquement au démarrage de Grafana.
+# Grafana se connecte avec le compte « grafana », en lecture seule.
+apiVersion: 1
+datasources:
+  - name: Supervision
+    uid: pg-supervision
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: grafana
+    isDefault: true
+    jsonData:
+      database: supervision
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false
+    secureJsonData:
+      password: ${MDP_PG_GRAFANA}
